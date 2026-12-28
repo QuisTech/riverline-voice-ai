@@ -126,7 +126,6 @@ TOOL_SPECS: List[Dict[str, Any]] = [
                     "description": "Optional state or community filter; leave empty for the latest reports across Nigeria.",
                 }
             },
-            "required": [],
         },
     },
     {
@@ -195,6 +194,8 @@ def chunk_for_streaming(text: str) -> List[str]:
 class RiverLineAgent:
     def __init__(self, store: RiverLineStore) -> None:
         self.store = store
+        self.last_llm_error: Optional[str] = None
+        self.last_turn_engine: Optional[str] = None
 
     async def execute_tool(
         self,
@@ -362,9 +363,11 @@ class RiverLineAgent:
                     tools_used=tools_used,
                     on_tool_event=on_tool_event,
                 )
+                self.last_llm_error = None
+                self.last_turn_engine = f"gemini:{model}"
                 return sanitize_for_speech(reply), tools_used
-            except Exception:
-                pass
+            except Exception as exc:
+                self.last_llm_error = re.sub(r"key=[^&\s]+", "key=***", str(exc))[:300]
         elif provider in ("openai", "groq"):
             try:
                 reply = await self._run_openai_compat(
@@ -377,10 +380,13 @@ class RiverLineAgent:
                     tools_used=tools_used,
                     on_tool_event=on_tool_event,
                 )
+                self.last_llm_error = None
+                self.last_turn_engine = f"{provider}:{model}"
                 return sanitize_for_speech(reply), tools_used
-            except Exception:
-                pass
+            except Exception as exc:
+                self.last_llm_error = str(exc)[:300]
 
+        self.last_turn_engine = "local_rule_router"
         reply = await self._run_local_router(
             user_text=user_text,
             caller_phone=caller_phone,
@@ -389,6 +395,38 @@ class RiverLineAgent:
             on_tool_event=on_tool_event,
         )
         return sanitize_for_speech(reply), tools_used
+
+    async def _post_gemini(
+        self,
+        client: httpx.AsyncClient,
+        model: str,
+        api_key: str,
+        body: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        # Try Google AI Studio (Developer API) first; fall back to Vertex Express endpoint for AQ. keys if rejected.
+        endpoints = [
+            (
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                {"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            ),
+        ]
+        if api_key.startswith("AQ."):
+            endpoints.append(
+                (
+                    f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key={api_key}",
+                    {"Content-Type": "application/json"},
+                )
+            )
+
+        last_err = ""
+        for url, headers in endpoints:
+            resp = await client.post(url, headers=headers, json=body)
+            if resp.status_code == 200:
+                return resp.json()
+            last_err = f"HTTP {resp.status_code}: {resp.text[:240]}"
+            if resp.status_code not in (400, 401, 403, 404):
+                break
+        raise RuntimeError(last_err or "Gemini request failed")
 
     async def _run_gemini(
         self,
@@ -401,8 +439,6 @@ class RiverLineAgent:
         on_tool_event: Optional[ToolEventCallback],
     ) -> str:
         api_key = os.environ["GEMINI_API_KEY"].strip()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
 
         contents: List[Dict[str, Any]] = []
         for msg in history[-10:]:
@@ -419,9 +455,7 @@ class RiverLineAgent:
                     "tools": tool_payload,
                     "generationConfig": {"temperature": 0.3, "maxOutputTokens": 320},
                 }
-                resp = await client.post(url, headers=headers, json=body)
-                resp.raise_for_status()
-                data = resp.json()
+                data = await self._post_gemini(client, model, api_key, body)
                 candidates = data.get("candidates") or []
                 if not candidates:
                     break
@@ -634,10 +668,12 @@ class RiverLineAgent:
             if not pts:
                 return f"I could not find mapped OpenStreetMap water points close to {loc}. You can ask about Lokoja, Makurdi, Abuja, Sokoto, Onitsha, or Abeokuta."
             top_two = pts[:2]
-            desc_parts = [
-                f"{p['community_name']} {p['source_type'].replace('_', ' ')}, about {p['distance_km']} kilometers away"
-                for p in top_two
-            ]
+            desc_parts = []
+            for p in top_two:
+                cname = p["community_name"]
+                stype = p["source_type"].replace("_", " ")
+                label = cname if stype.lower() in cname.lower() else f"{cname} {stype}"
+                desc_parts.append(f"{label}, about {p['distance_km']} kilometers away")
             joined = " and ".join(desc_parts)
             return (
                 f"I found {wash['count']} verified water points near {wash['resolved_state']}. "

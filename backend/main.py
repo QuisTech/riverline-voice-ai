@@ -147,6 +147,8 @@ def create_app(store_override: Optional[RiverLineStore] = None) -> FastAPI:
             "service": "riverline-voice-ai",
             "llm_provider": provider,
             "llm_model": model,
+            "last_turn_engine": agent.last_turn_engine,
+            "last_llm_error": agent.last_llm_error,
             "twilio_configured": twilio_configured(),
             "twilio_phone_number": get_public_phone_number(),
             "active_calls": len(hub.active_calls),
