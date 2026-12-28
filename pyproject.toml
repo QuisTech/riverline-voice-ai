@@ -1,0 +1,9 @@
+[project]
+name = "riverline-voice-ai"
+version = "1.0.0"
+description = "Voice-first flood early-warning and community WASH hotline powered by Twilio ConversationRelay, FastAPI, Copernicus GloFAS, and OpenStreetMap."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
