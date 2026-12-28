@@ -60,12 +60,21 @@
             <span class="micro" id="callStateLabel">Idle &middot; Connects directly to /ws/voice</span>
           </div>
           <div class="voice-controls-top">
+            <label class="toggle-check compact" title="Auto-listen after replies and speak to interrupt">
+              <input type="checkbox" id="chkHandsFree" checked />
+              <span>Hands-Free</span>
+            </label>
             <label class="toggle-check compact">
               <input type="checkbox" id="chkSpeakAudio" checked />
               <span>Voice TTS</span>
             </label>
             <button class="btn btn-primary" id="btnCallToggle">Start Test Call</button>
           </div>
+        </div>
+
+        <div class="voice-status-bar idle" id="voiceStatusBar">
+          <span class="orb" id="voiceOrb"></span>
+          <span id="voiceStatusText">Press Start Test Call to begin a live hands-free voice conversation.</span>
         </div>
 
         <div class="quick-prompts">

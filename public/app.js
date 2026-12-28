@@ -13,9 +13,19 @@ const state = {
   callActive: false,
   simCallSid: null,
   streamBuffer: "",
+  spokenChunks: [],
   lastSpokenChunk: "",
   recognition: null,
   listening: false,
+  speaking: false,
+  thinking: false,
+  ttsStartedAt: 0,
+  preferredVoice: null,
+  micStream: null,
+  audioCtx: null,
+  analyser: null,
+  vadRaf: null,
+  vadAboveSince: 0,
   incidents: [],
   stations: [],
 };
@@ -349,15 +359,171 @@ function connectDashboardWs() {
   };
 }
 
-function speakText(text) {
-  if (!document.getElementById("chkSpeakAudio").checked || !("speechSynthesis" in window)) {
+function isHandsFree() {
+  const el = document.getElementById("chkHandsFree");
+  return Boolean(el && el.checked);
+}
+
+function setVoiceStatus(mode, text) {
+  const bar = document.getElementById("voiceStatusBar");
+  const label = document.getElementById("voiceStatusText");
+  if (!bar || !label) return;
+  bar.className = `voice-status-bar ${mode}`;
+  label.textContent = text;
+}
+
+function pickPreferredVoice() {
+  if (!("speechSynthesis" in window)) return;
+  const voices = window.speechSynthesis.getVoices() || [];
+  if (!voices.length) return;
+  const preferred = [
+    "Microsoft Aria Online",
+    "Microsoft Libby Online",
+    "Microsoft Sonia Online",
+    "Google UK English Female",
+    "Google US English",
+    "Samantha",
+    "Karen",
+  ];
+  for (const name of preferred) {
+    const hit = voices.find((v) => v.name.includes(name));
+    if (hit) {
+      state.preferredVoice = hit;
+      return;
+    }
+  }
+  state.preferredVoice = voices.find((v) => (v.lang || "").startsWith("en")) || voices[0];
+}
+
+function startListening() {
+  if (!state.callActive || !state.recognition || state.listening || state.speaking || state.thinking) {
     return;
   }
+  try {
+    state.recognition.start();
+  } catch {
+    // Ignore rapid duplicate start calls from browser speech API
+  }
+}
+
+function stopListening() {
+  if (state.recognition && state.listening) {
+    try {
+      state.recognition.stop();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+async function startMicMonitor() {
+  if (!navigator.mediaDevices?.getUserMedia || state.micStream) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    src.connect(analyser);
+
+    state.micStream = stream;
+    state.audioCtx = ctx;
+    state.analyser = analyser;
+
+    const buf = new Uint8Array(analyser.fftSize);
+    const tick = () => {
+      if (!state.callActive || !state.analyser) return;
+      if (state.speaking && isHandsFree() && performance.now() - state.ttsStartedAt > 750) {
+        analyser.getByteTimeDomainData(buf);
+        let sumSq = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          sumSq += v * v;
+        }
+        const rms = Math.sqrt(sumSq / buf.length);
+        if (rms > 0.085) {
+          if (!state.vadAboveSince) state.vadAboveSince = performance.now();
+          if (performance.now() - state.vadAboveSince > 220) {
+            state.vadAboveSince = 0;
+            sendBargeInInterrupt(true);
+          }
+        } else {
+          state.vadAboveSince = 0;
+        }
+      } else {
+        state.vadAboveSince = 0;
+      }
+      state.vadRaf = requestAnimationFrame(tick);
+    };
+    state.vadRaf = requestAnimationFrame(tick);
+  } catch {
+    // Mic permission denied or unavailable; manual text/buttons remain usable
+  }
+}
+
+function stopMicMonitor() {
+  if (state.vadRaf) {
+    cancelAnimationFrame(state.vadRaf);
+    state.vadRaf = null;
+  }
+  if (state.micStream) {
+    state.micStream.getTracks().forEach((t) => t.stop());
+    state.micStream = null;
+  }
+  if (state.audioCtx) {
+    state.audioCtx.close().catch(() => {});
+    state.audioCtx = null;
+  }
+  state.analyser = null;
+  state.vadAboveSince = 0;
+}
+
+function speakText(text) {
+  if (!document.getElementById("chkSpeakAudio").checked || !("speechSynthesis" in window)) {
+    if (state.callActive && isHandsFree() && !state.thinking) {
+      setTimeout(startListening, 250);
+    }
+    return;
+  }
+  stopListening();
   const utter = new SpeechSynthesisUtterance(text);
+  if (state.preferredVoice) utter.voice = state.preferredVoice;
   utter.rate = 1.03;
+
   utter.onstart = () => {
+    if (!state.speaking) {
+      state.ttsStartedAt = performance.now();
+    }
+    state.speaking = true;
     state.lastSpokenChunk = text;
+    state.spokenChunks.push(text);
+    setVoiceStatus(
+      "speaking",
+      isHandsFree() ? "RiverLine is speaking — just talk anytime to interrupt" : "RiverLine is speaking..."
+    );
   };
+
+  utter.onend = () => {
+    if (!window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+      state.speaking = false;
+      if (state.callActive && !state.thinking) {
+        if (isHandsFree() && state.recognition) {
+          setTimeout(startListening, 220);
+        } else {
+          setVoiceStatus("idle", "Your turn — click Mic or type below.");
+        }
+      }
+    }
+  };
+
+  utter.onerror = () => {
+    state.speaking = false;
+  };
+
   window.speechSynthesis.speak(utter);
 }
 
@@ -365,6 +531,7 @@ function stopSpeech() {
   if ("speechSynthesis" in window) {
     window.speechSynthesis.cancel();
   }
+  state.speaking = false;
 }
 
 function setCallControls(active) {
@@ -379,6 +546,10 @@ function setCallControls(active) {
   label.textContent = active
     ? `Live on /ws/voice (${state.simCallSid})`
     : "Idle · Connects directly to /ws/voice";
+
+  if (!active) {
+    setVoiceStatus("idle", "Press Start Test Call to begin a live hands-free voice conversation.");
+  }
 
   document.getElementById("txtPrompt").disabled = !active;
   document.getElementById("btnSendPrompt").disabled = !active;
@@ -395,6 +566,8 @@ function startSimCall() {
   state.voiceWs = ws;
   state.simCallSid = "WEB-" + Math.random().toString(16).slice(2, 8).toUpperCase();
   state.streamBuffer = "";
+  state.spokenChunks = [];
+  state.thinking = false;
 
   ws.onopen = () => {
     ws.send(
@@ -408,6 +581,9 @@ function startSimCall() {
       })
     );
     setCallControls(true);
+    if (isHandsFree()) {
+      startMicMonitor();
+    }
     speakText(WELCOME_GREETING);
   };
 
@@ -420,17 +596,25 @@ function startSimCall() {
     }
     if (frame.type === "text") {
       if (frame.token) {
+        state.thinking = false;
         state.streamBuffer += frame.token;
         speakText(frame.token);
       }
       if (frame.last) {
+        state.thinking = false;
         state.streamBuffer = "";
+        if (!document.getElementById("chkSpeakAudio").checked && isHandsFree()) {
+          setTimeout(startListening, 250);
+        }
       }
     }
   };
 
   ws.onclose = () => {
     stopSpeech();
+    stopListening();
+    stopMicMonitor();
+    state.thinking = false;
     setCallControls(false);
     state.voiceWs = null;
   };
@@ -438,9 +622,9 @@ function startSimCall() {
 
 function hangUpSimCall() {
   stopSpeech();
-  if (state.recognition && state.listening) {
-    state.recognition.stop();
-  }
+  stopListening();
+  stopMicMonitor();
+  state.thinking = false;
   if (state.voiceWs) {
     state.voiceWs.close();
   }
@@ -456,19 +640,29 @@ function sendVoicePrompt(text) {
     return;
   }
   stopSpeech();
+  stopListening();
+  state.spokenChunks = [];
+  state.thinking = true;
+  setVoiceStatus("thinking", "Checking live river data and formulating reply...");
   state.voiceWs.send(JSON.stringify({ type: "prompt", voicePrompt: clean, lang: "en-US", last: true }));
 }
 
-function sendBargeInInterrupt() {
+function sendBargeInInterrupt(autoListenAfter = false) {
   if (!state.voiceWs || state.voiceWs.readyState !== WebSocket.OPEN) return;
+  const heard = state.spokenChunks.join(" ").trim() || state.lastSpokenChunk || "Hello";
   stopSpeech();
+  state.thinking = false;
   state.voiceWs.send(
     JSON.stringify({
       type: "interrupt",
-      utteranceUntilInterrupt: state.lastSpokenChunk || "Hello, at Lokoja",
-      durationMs: 1200,
+      utteranceUntilInterrupt: heard,
+      durationMs: Math.max(300, Math.round(performance.now() - state.ttsStartedAt)),
     })
   );
+  setVoiceStatus("listening", "Interrupted — listening to you now...");
+  if (autoListenAfter || isHandsFree()) {
+    setTimeout(startListening, 120);
+  }
 }
 
 function initSpeechRecognition() {
@@ -476,7 +670,7 @@ function initSpeechRecognition() {
   if (!SpeechRec) return;
   const rec = new SpeechRec();
   rec.lang = "en-NG";
-  rec.interimResults = false;
+  rec.interimResults = true;
   rec.maxAlternatives = 1;
 
   rec.onstart = () => {
@@ -484,7 +678,7 @@ function initSpeechRecognition() {
     const btn = document.getElementById("btnMic");
     btn.classList.add("listening");
     btn.textContent = "Listening...";
-    stopSpeech();
+    setVoiceStatus("listening", "Listening... speak naturally now");
   };
 
   rec.onend = () => {
@@ -492,13 +686,31 @@ function initSpeechRecognition() {
     const btn = document.getElementById("btnMic");
     btn.classList.remove("listening");
     btn.textContent = "Mic";
+    if (state.callActive && isHandsFree() && !state.speaking && !state.thinking) {
+      setTimeout(startListening, 350);
+    }
+  };
+
+  rec.onerror = (evt) => {
+    if (evt.error === "not-allowed") {
+      setVoiceStatus("idle", "Microphone blocked — allow mic permission or type below.");
+    }
   };
 
   rec.onresult = (event) => {
-    const transcript = event.results?.[0]?.[0]?.transcript || "";
-    if (transcript.trim()) {
-      document.getElementById("txtPrompt").value = transcript;
-      sendVoicePrompt(transcript);
+    let interim = "";
+    let finalText = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const chunk = event.results[i][0]?.transcript || "";
+      if (event.results[i].isFinal) finalText += chunk;
+      else interim += chunk;
+    }
+    if (interim.trim()) {
+      setVoiceStatus("listening", `Hearing: "${interim.trim()}"`);
+    }
+    if (finalText.trim()) {
+      document.getElementById("txtPrompt").value = finalText.trim();
+      sendVoicePrompt(finalText.trim());
     }
   };
 
@@ -511,6 +723,17 @@ function bindEvents() {
   document.getElementById("btnCallToggle").addEventListener("click", () => {
     if (state.callActive) hangUpSimCall();
     else startSimCall();
+  });
+
+  document.getElementById("chkHandsFree").addEventListener("change", (e) => {
+    if (!state.callActive) return;
+    if (e.target.checked) {
+      startMicMonitor();
+      if (!state.speaking && !state.thinking) startListening();
+    } else {
+      stopMicMonitor();
+      stopListening();
+    }
   });
 
   document.getElementById("btnSendPrompt").addEventListener("click", () => {
@@ -526,12 +749,16 @@ function bindEvents() {
     }
   });
 
-  document.getElementById("btnInterrupt").addEventListener("click", sendBargeInInterrupt);
+  document.getElementById("btnInterrupt").addEventListener("click", () => sendBargeInInterrupt(true));
 
   document.getElementById("btnMic").addEventListener("click", () => {
     if (!state.recognition) return;
-    if (state.listening) state.recognition.stop();
-    else state.recognition.start();
+    if (state.speaking) {
+      sendBargeInInterrupt(true);
+      return;
+    }
+    if (state.listening) stopListening();
+    else startListening();
   });
 
   document.querySelectorAll(".prompt-chip").forEach((chip) => {
@@ -542,6 +769,9 @@ function bindEvents() {
     btn.addEventListener("click", () => {
       if (!state.voiceWs || state.voiceWs.readyState !== WebSocket.OPEN) return;
       stopSpeech();
+      stopListening();
+      state.thinking = true;
+      setVoiceStatus("thinking", `Processing keypad option ${btn.dataset.digit}...`);
       state.voiceWs.send(JSON.stringify({ type: "dtmf", digit: btn.dataset.digit }));
     });
   });
@@ -583,6 +813,10 @@ function bindEvents() {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  if ("speechSynthesis" in window) {
+    pickPreferredVoice();
+    window.speechSynthesis.onvoiceschanged = pickPreferredVoice;
+  }
   initMap();
   initSpeechRecognition();
   bindEvents();
