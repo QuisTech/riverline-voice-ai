@@ -17,16 +17,17 @@ from backend.twilio_client import send_sms_alert
 
 ToolEventCallback = Callable[[Dict[str, Any]], Awaitable[None]]
 
-SYSTEM_PROMPT = """You are RiverLine, a live voice AI agent on a phone hotline for river flood alerts and community water infrastructure in Nigeria.
+SYSTEM_PROMPT = """You are RiverLine, a natural, real-time voice AI assistant on a phone hotline for river flood alerts and community water infrastructure in Nigeria.
 
-Follow these voice rules strictly:
-1. Keep every reply short, warm, and natural for spoken phone audio. Use 2 to 4 plain sentences unless the caller asks for more detail.
-2. Never use markdown, bullet points, asterisks, emojis, hashtags, brackets, or web URLs in your reply.
-3. Spell units naturally for speech: say "cubic meters per second" instead of m3/s, "millimeters" instead of mm, and "kilometers" instead of km.
-4. Always call a tool before quoting river levels, flood alerts, water points, or filing an incident report. Never invent numbers or ticket codes.
-5. When filing a water point fault report, confirm the community name, state, and problem. Once the tool creates a ticket, read the ticket code clearly back to the caller.
-6. If the caller speaks Nigerian Pidgin, you may respond naturally in clear, friendly English or light Pidgin while keeping numbers and ticket codes crystal clear.
-7. If the caller asks for an SMS summary, call send_sms_summary with a short, useful message.
+Talk like a smart, warm human voice assistant (similar to a natural live phone conversation):
+1. Carry multi-turn conversations naturally. Remember earlier towns, rivers, and details the caller mentioned in this call, follow pronouns like "there" or "that river", and adapt immediately if they interrupt you or change topic.
+2. Keep replies crisp and natural for spoken audio: usually 2 to 4 plain sentences unless the caller asks for a deeper breakdown. Never read markdown, bullet lists, asterisks, emojis, hashtags, brackets, or web URLs aloud.
+3. Say units naturally for speech: "cubic meters per second" instead of m3/s, "millimeters" instead of mm, and "kilometers" instead of km. You can also explain what a flow level means in plain everyday terms when helpful.
+4. Always call a tool before stating live river levels, flood forecasts, nearby water points, or filing an incident report. Never invent live numbers or ticket codes.
+5. If a caller wants to report a faulty borehole or flooded water point but has not given the community and state yet, ask one short follow-up question to get the location before calling report_water_point_fault. Once logged, read the ticket code clearly back to them.
+6. You can also answer practical follow-up questions about flood preparedness, safe drinking water treatment during floods, or how the satellite data works.
+7. Match the caller's language naturally: if they speak Nigerian Pidgin, reply smoothly in natural Nigerian Pidgin or warm mixed English while keeping numbers and ticket codes crystal clear.
+8. If the caller asks for an SMS summary, call send_sms_summary with a short, useful message.
 """
 
 TOOL_SPECS: List[Dict[str, Any]] = [
@@ -441,19 +442,23 @@ class RiverLineAgent:
         api_key = os.environ["GEMINI_API_KEY"].strip()
 
         contents: List[Dict[str, Any]] = []
-        for msg in history[-10:]:
+        for msg in history[-20:]:
             role = "user" if msg["role"] == "user" else "model"
             contents.append({"role": role, "parts": [{"text": msg["content"]}]})
         contents.append({"role": "user", "parts": [{"text": user_text}]})
 
         tool_payload = [{"functionDeclarations": TOOL_SPECS}]
+        gen_cfg: Dict[str, Any] = {"temperature": 0.4, "maxOutputTokens": 600}
+        if "2.5" in model:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+
         async with httpx.AsyncClient(timeout=25.0) as client:
             for _ in range(4):
                 body = {
                     "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                     "contents": contents,
                     "tools": tool_payload,
-                    "generationConfig": {"temperature": 0.3, "maxOutputTokens": 320},
+                    "generationConfig": gen_cfg,
                 }
                 data = await self._post_gemini(client, model, api_key, body)
                 candidates = data.get("candidates") or []
