@@ -1,0 +1,28 @@
+services:
+  postgis:
+    image: postgis/postgis:16-3.4-alpine
+    environment:
+      POSTGRES_USER: riverline
+      POSTGRES_PASSWORD: riverline_dev_password
+      POSTGRES_DB: riverline
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U riverline -d riverline"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    ports:
+      - "8000:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgresql://riverline:riverline_dev_password@postgis:5432/riverline
+    depends_on:
+      postgis:
+        condition: service_healthy
