@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RiverLine — Voice AI Flood &amp; Water Dispatch</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot" id="livePulse"></div>
+      <div>
+        <h1>RiverLine</h1>
+        <p class="subtitle">Nigeria Flood Forecast &amp; Community WASH Voice Hotline</p>
+      </div>
+    </div>
+    <div class="status-pills" id="statusPills">
+      <span class="pill" id="pillEngine">Storage: ...</span>
+      <span class="pill" id="pillLlm">Agent: ...</span>
+      <span class="pill" id="pillCalls">Active Calls: 0</span>
+      <span class="pill pill-accent" id="pillTwilio">Twilio: Checking...</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="map-column">
+      <div class="map-toolbar">
+        <div class="layer-toggles">
+          <button class="chip active" id="btnBasemapDark">Dark GIS</button>
+          <button class="chip" id="btnBasemapTopo">Hydro Topo</button>
+          <label class="toggle-check">
+            <input type="checkbox" id="chkWash" checked />
+            <span>OSM Water Points (<span id="washCount">0</span>)</span>
+          </label>
+          <label class="toggle-check">
+            <input type="checkbox" id="chkBasins" checked />
+            <span>State Boundaries</span>
+          </label>
+        </div>
+        <button class="chip" id="btnRefreshLive" title="Refresh live GloFAS discharge">Refresh Live Feed</button>
+      </div>
+
+      <div id="map" class="map-canvas"></div>
+
+      <div class="station-strip" id="stationStrip">
+        <div class="strip-loading">Loading live Copernicus GloFAS v4 river gauges...</div>
+      </div>
+    </section>
+
+    <aside class="side-column">
+      <section class="card voice-card">
+        <div class="card-head">
+          <div>
+            <h2>Voice Call Console</h2>
+            <span class="micro" id="callStateLabel">Idle &middot; Connects directly to /ws/voice</span>
+          </div>
+          <div class="voice-controls-top">
+            <label class="toggle-check compact">
+              <input type="checkbox" id="chkSpeakAudio" checked />
+              <span>Voice TTS</span>
+            </label>
+            <button class="btn btn-primary" id="btnCallToggle">Start Test Call</button>
+          </div>
+        </div>
+
+        <div class="quick-prompts">
+          <button class="prompt-chip" data-prompt="What is the current river level and flood risk in Lokoja?">Lokoja flood</button>
+          <button class="prompt-chip" data-prompt="Find the nearest working water points around Sokoto">Sokoto WASH</button>
+          <button class="prompt-chip" data-prompt="I want to report a broken borehole in Wadata, Makurdi, Benue State. The handpump failed this morning.">Report fault</button>
+          <button class="prompt-chip" data-prompt="Check recent community reports">Recent tickets</button>
+        </div>
+
+        <div class="voice-input-row">
+          <button class="btn btn-icon" id="btnMic" disabled title="Speak into microphone">Mic</button>
+          <input type="text" id="txtPrompt" placeholder="Start a call, then speak or type what the caller says..." disabled />
+          <button class="btn btn-send" id="btnSendPrompt" disabled>Send</button>
+          <button class="btn btn-warn" id="btnInterrupt" disabled title="Send ConversationRelay barge-in interrupt">Interrupt</button>
+        </div>
+
+        <div class="dtmf-row">
+          <span class="micro">Keypad (DTMF):</span>
+          <button class="dtmf-btn" data-digit="1" disabled>1 &middot; All Rivers</button>
+          <button class="dtmf-btn" data-digit="2" disabled>2 &middot; Lokoja Water</button>
+          <button class="dtmf-btn" data-digit="3" disabled>3 &middot; Report Help</button>
+          <button class="dtmf-btn" data-digit="0" disabled>0 &middot; Menu</button>
+        </div>
+      </section>
+
+      <section class="card feed-card">
+        <div class="tabs">
+          <button class="tab active" data-tab="feed">Live Call &amp; Tools</button>
+          <button class="tab" data-tab="incidents">Tickets (<span id="incidentCount">0</span>)</button>
+          <button class="tab" data-tab="phone">Phone Call</button>
+        </div>
+
+        <div class="tab-panel active" id="panel-feed">
+          <div class="feed-list" id="feedList">
+            <div class="empty-state">Start a test call above or dial the Twilio number. Live caller speech, tool calls, interrupts, and tickets stream here in real time.</div>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-incidents">
+          <div class="incident-list" id="incidentList">
+            <div class="empty-state">No community water faults logged yet. Report one by voice during a call to drop a live pin on the map.</div>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-phone">
+          <div class="phone-box">
+            <h3>Dial or Trigger a Live Twilio Call</h3>
+            <p class="micro">Once your Twilio number is configured in <code>.env</code>, callers can dial in directly or trigger an outbound call below.</p>
+            <div class="info-row">
+              <span>Hotline Number:</span>
+              <strong id="hotlineNumberDisplay">Not configured yet</strong>
+            </div>
+            <div class="info-row">
+              <span>TwiML Webhook:</span>
+              <code id="twimlUrlDisplay">/twiml</code>
+            </div>
+            <form id="outboundForm" class="outbound-form">
+              <label for="outboundPhone">Call this phone number (E.164 format)</label>
+              <div class="outbound-row">
+                <input type="tel" id="outboundPhone" placeholder="+14155551234 or +234806..." required />
+                <button type="submit" class="btn btn-primary" id="btnOutbound">Call Me Now</button>
+              </div>
+              <div class="micro" id="outboundStatus"></div>
+            </form>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
