@@ -401,7 +401,8 @@ class RiverLineAgent:
         on_tool_event: Optional[ToolEventCallback],
     ) -> str:
         api_key = os.environ["GEMINI_API_KEY"].strip()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
 
         contents: List[Dict[str, Any]] = []
         for msg in history[-10:]:
@@ -418,7 +419,7 @@ class RiverLineAgent:
                     "tools": tool_payload,
                     "generationConfig": {"temperature": 0.3, "maxOutputTokens": 320},
                 }
-                resp = await client.post(url, json=body)
+                resp = await client.post(url, headers=headers, json=body)
                 resp.raise_for_status()
                 data = resp.json()
                 candidates = data.get("candidates") or []
